@@ -1,0 +1,381 @@
+import React, { useEffect, useMemo, useState } from "react";
+
+/**
+ * KL University — Multi-Faculty Scheduler
+ * Single-file React component (default export)
+ * - Tailwind-compatible markup
+ * - Randomized slot allocation (pattern-free) with option to preserve placements
+ * - Faculty selection per course
+ * - Room block rotation
+ *
+ * Usage: drop into a React app (Create React App / Vite) and ensure Tailwind CSS is available
+ */
+
+export default function KLUniversityScheduler() {
+  // --- master data ---
+  const baseFaculties = useMemo(
+    () => ["Ravi", "Rahul", "Rohith", "Sneha", "Arjun", "Neha", "Leena", "Rajiv", "Priya", "Amit"],
+    []
+  );
+
+  const [year, setYear] = useState(1);
+  const [semester, setSemester] = useState("odd");
+  const [blocks, setBlocks] = useState("A,B,C,D,E");
+  const [cluster, setCluster] = useState("3"); // 1 -> Monday, 2 -> Friday, 3 -> Saturday
+  const [selected, setSelected] = useState(new Set()); // codes
+  const [facultyPick, setFacultyPick] = useState({}); // code -> faculty
+  const [timetable, setTimetable] = useState({}); // key: `${day}-${slot}` -> { code, name, fac, type, room }
+  const [preservePlacements, setPreservePlacements] = useState(true);
+
+  // Generate courses per year/sem (15 per sem) and a sports course
+  const semestersCourses = useMemo(() => {
+    const map = {};
+    for (let y = 1; y <= 4; y++) {
+      for (let s = 1; s <= 2; s++) {
+        const key = `${y}${s}`;
+        map[key] = Array.from({ length: 15 }, (_, i) => ({
+          code: `CS${y}${i + 1}${s}0`,
+          name: `Year ${y} Sem ${s} Course ${i + 1}`,
+          faculties: [...baseFaculties],
+          sessions: { lecture: 2, tutorial: 1, lab: 1 },
+          cgpa: 0,
+        }));
+      }
+    }
+    map["S"] = [{ code: "PE201", name: "Sports & Fitness", faculties: ["Coach Ravi", "Coach Rohith"], sessions: { lecture: 1 }, special: "sports" }];
+    return map;
+  }, [baseFaculties]);
+
+  // helper: list of courses for current year/sem
+  const currentCourses = useMemo(() => {
+    const semN = semester === "odd" ? 1 : 2;
+    return semestersCourses[`${year}${semN}`] ?? [];
+  }, [year, semester, semestersCourses]);
+
+  // days and slots
+  const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  const slots = [
+    { id: 1, label: "09:00–09:50" },
+    { id: 2, label: "10:10–11:00" },
+    { id: 3, label: "11:00–11:50" },
+    { id: 4, label: "13:00–13:50" },
+    { id: 5, label: "14:10–15:00" },
+    { id: 6, label: "15:00–15:50" },
+  ];
+
+  // holiday index mapping
+  const holidayIndex = useMemo(() => ({ "1": 0, "2": 4, "3": 5 }[cluster]), [cluster]);
+
+  // utility: shuffle array (Fisher-Yates)
+  function shuffle(arr) {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  // utility: get blocks array
+  function getBlocksArray() {
+    return blocks.split(",").map((b) => b.trim()).filter(Boolean);
+  }
+
+  // Reset timetable (clears UI but preserves timeline state variable depending on preservePlacements)
+  function clearTimetable() {
+    setTimetable({});
+    // optionally clear selections
+    // setSelected(new Set());
+  }
+
+  // Handle checkbox changes
+  function toggleCourse(code) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(code)) next.delete(code);
+      else next.add(code);
+      return next;
+    });
+  }
+
+  // pick faculty
+  function setCourseFaculty(code, fac) {
+    setFacultyPick((p) => ({ ...p, [code]: fac }));
+  }
+
+  // Main generation: either preserves existing placements or rebuilds randomly
+  function generateTimetable() {
+    // Build list of selected codes
+    const selectedCodes = Array.from(selected);
+    if (selectedCodes.length === 0) {
+      alert("Select at least one course");
+      return;
+    }
+
+    // flatten all courses for lookup
+    const allCourses = [].concat(...Object.values(semestersCourses));
+
+    // if preservePlacements is true, we will remove dropped courses and keep existing cells
+    let current = {};
+    if (preservePlacements) current = { ...timetable };
+
+    // Remove placements for courses that are no longer selected
+    if (preservePlacements) {
+      Object.keys(current).forEach((key) => {
+        const cell = current[key];
+        if (cell && !selected.has(cell.code) && cell.code !== "PE201") {
+          delete current[key];
+        }
+      });
+    } else {
+      current = {};
+    }
+
+    // Prepare list of free slots
+    const allSlots = [];
+    for (let d = 0; d < days.length; d++) {
+      if (d === holidayIndex) continue; // skip holiday
+      for (let s of slots) allSlots.push({ day: d, slot: s.id });
+    }
+
+    // mark occupied
+    const freeSlots = [];
+    const occupiedKeys = new Set();
+    for (let key of Object.keys(current)) {
+      occupiedKeys.add(key); // key = `${day}-${slot}`
+    }
+    for (let item of allSlots) {
+      const k = `${item.day}-${item.slot}`;
+      if (!occupiedKeys.has(k)) freeSlots.push(item);
+    }
+
+    // Randomize freeSlots so allocations are pattern-free
+    const shuffledSlots = shuffle(freeSlots);
+
+    // For each selected course, count how many sessions are already placed (in current)
+    let slotPtr = 0;
+    const blocksArr = getBlocksArray();
+
+    for (let code of selectedCodes) {
+      const course = allCourses.find((c) => c.code === code);
+      if (!course) continue;
+      const totalSessions = (course.sessions.lecture || 0) + (course.sessions.tutorial || 0) + (course.sessions.lab || 0);
+      const alreadyPlaced = Object.values(current).filter((c) => c.code === code).length;
+      let need = Math.max(0, totalSessions - alreadyPlaced);
+
+      for (let r = 0; r < need; r++) {
+        if (slotPtr >= shuffledSlots.length) break; // no more slots
+        const { day, slot } = shuffledSlots[slotPtr++];
+
+        // Decide type according to pacing: we place remaining sessions in order lecture->tutorial->lab
+        const placedCount = Object.values(current).filter((c) => c.code === code).length;
+        let type = "lecture";
+        if (placedCount >= course.sessions.lecture && placedCount < course.sessions.lecture + course.sessions.tutorial) type = "tutorial";
+        if (placedCount >= course.sessions.lecture + course.sessions.tutorial) type = "lab";
+
+        // faculty choice
+        const fac = facultyPick[code] || (course.faculties && course.faculties[0]) || "TBD";
+        // room rotate with randomness but from blocks
+        const room = `${blocksArr.length ? blocksArr[Math.floor(Math.random() * blocksArr.length)] : "A"}${100 + Math.floor(Math.random() * 50)}`;
+
+        current[`${day}-${slot}`] = { code: course.code, name: course.name, fac, type, room };
+      }
+    }
+
+    // Ensure sports on Saturday (index 5) if Saturday not holiday. If Saturday is holiday, attempt to add to last available day
+    const sports = semestersCourses["S"][0];
+    const sportsDayIdx = 5; // Saturday index
+    if (holidayIndex !== sportsDayIdx) {
+      // put sports into the sports slot column (slot 7) -> we map slot 7 outside regular slots
+      current[`${sportsDayIdx}-sports`] = { code: sports.code, name: sports.name, fac: sports.faculties[0], type: "lecture", room: "Ground" };
+    } else {
+      // push to last free day at end slot
+      const altSlot = Object.keys(current).find((k) => !k.includes("sports"));
+      if (altSlot) current[`alt-sports`] = { code: sports.code, name: sports.name, fac: sports.faculties[0], type: "lecture", room: "Ground" };
+    }
+
+    setTimetable(current);
+  }
+
+  // Render helpers
+  function renderCell(dayIdx, slotId) {
+    const k = `${dayIdx}-${slotId}`;
+    const cell = timetable[k];
+    if (!cell) return <div className="text-xs text-gray-400">&nbsp;</div>;
+    const colorClass = cell.type === "lecture" ? "bg-green-500 text-white" : cell.type === "tutorial" ? "bg-blue-500 text-white" : "bg-yellow-300 text-black";
+    return (
+      <div className={`${colorClass} p-2 rounded text-xs whitespace-pre-line font-semibold`}>
+        {cell.code}\n{cell.name}\n{cell.fac}\n{cell.room}
+      </div>
+    );
+  }
+
+  function renderSportsCell(dayIdx) {
+    const key = `${dayIdx}-sports`;
+    const cell = timetable[key] || timetable[`alt-sports`];
+    if (!cell) return <div className="text-xs text-gray-400">&nbsp;</div>;
+    return (
+      <div className={`bg-green-600 text-white p-2 rounded text-xs whitespace-pre-line font-semibold`}>
+        {cell.code}\n{cell.name}\n{cell.fac}\n{cell.room}
+      </div>
+    );
+  }
+
+  // When semester or year changes, reset selections and picks
+  useEffect(() => {
+    setSelected(new Set());
+    setFacultyPick({});
+    setTimetable({});
+  }, [year, semester]);
+
+  return (
+    <div className="p-6 bg-gray-50 min-h-screen">
+      <div className="max-w-6xl mx-auto bg-white p-6 rounded-lg shadow">
+        <header className="mb-4">
+          <h1 className="text-2xl font-bold text-red-700">KL University — Multi-Faculty Scheduler (React)</h1>
+          <p className="text-sm text-gray-600">Randomized, pattern-free allocations • preserve placements option</p>
+        </header>
+
+        <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="col-span-1 md:col-span-2">
+            <div className="flex gap-3 mb-3">
+              <div className="flex-1">
+                <label className="block text-sm font-semibold">Year</label>
+                <select value={year} onChange={(e) => setYear(Number(e.target.value))} className="w-full border rounded p-2">
+                  <option value={1}>1st Year</option>
+                  <option value={2}>2nd Year</option>
+                  <option value={3}>3rd Year</option>
+                  <option value={4}>4th Year</option>
+                </select>
+              </div>
+              <div className="flex-1">
+                <label className="block text-sm font-semibold">Semester</label>
+                <select value={semester} onChange={(e) => setSemester(e.target.value)} className="w-full border rounded p-2">
+                  <option value="odd">Odd</option>
+                  <option value="even">Even</option>
+                </select>
+              </div>
+              <div className="flex-1">
+                <label className="block text-sm font-semibold">Cluster (holiday)</label>
+                <select value={cluster} onChange={(e) => setCluster(e.target.value)} className="w-full border rounded p-2">
+                  <option value="1">Monday</option>
+                  <option value="2">Friday</option>
+                  <option value="3">Saturday</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex gap-3 mb-4">
+              <div className="flex-1">
+                <label className="block text-sm font-semibold">Room Blocks (comma separated)</label>
+                <input value={blocks} onChange={(e) => setBlocks(e.target.value)} className="w-full border rounded p-2" />
+              </div>
+              <div className="flex-1">
+                <label className="block text-sm font-semibold">Options</label>
+                <div className="flex items-center gap-3">
+                  <label className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={preservePlacements} onChange={(e) => setPreservePlacements(e.target.checked)} />
+                    Preserve placements
+                  </label>
+                  <button onClick={clearTimetable} className="ml-auto bg-orange-500 text-white px-3 py-2 rounded text-sm">Clear</button>
+                </div>
+              </div>
+            </div>
+
+            {/* Course list */}
+            <div className="mb-4">
+              <h3 className="text-lg font-semibold text-red-700 mb-2">Available Courses (choose up to 15)</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full table-auto border-collapse">
+                  <thead>
+                    <tr className="bg-red-700 text-white text-sm">
+                      <th className="p-2">Code</th>
+                      <th className="p-2 text-left">Name</th>
+                      <th className="p-2">Faculty</th>
+                      <th className="p-2">L/T/Lab</th>
+                      <th className="p-2">Select</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {currentCourses.map((c) => (
+                      <tr key={c.code} className="border-t">
+                        <td className="p-2 text-sm">{c.code}</td>
+                        <td className="p-2 text-sm">{c.name}</td>
+                        <td className="p-2">
+                          <select
+                            className="border rounded p-1 text-sm"
+                            value={facultyPick[c.code] || c.faculties[0]}
+                            onChange={(e) => setCourseFaculty(c.code, e.target.value)}
+                          >
+                            {c.faculties.map((f) => (
+                              <option key={f} value={f}>{f}</option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="p-2 text-sm">{`${c.sessions.lecture}/${c.sessions.tutorial}/${c.sessions.lab}`}</td>
+                        <td className="p-2 text-center">
+                          <input type="checkbox" checked={selected.has(c.code)} onChange={() => toggleCourse(c.code)} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="mt-3 flex gap-2">
+                <button onClick={generateTimetable} className="bg-red-700 text-white px-4 py-2 rounded">Generate Timetable</button>
+                <button onClick={() => { setTimetable({}); setSelected(new Set()); }} className="bg-gray-200 px-4 py-2 rounded">Reset All</button>
+              </div>
+            </div>
+          </div>
+
+          {/* small meta / legend */}
+          <aside className="col-span-1">
+            <div className="p-3 border rounded">
+              <h4 className="font-semibold">Legend</h4>
+              <ul className="text-sm mt-2 space-y-1">
+                <li><span className="inline-block w-4 h-3 bg-green-500 mr-2 align-middle"/> Lecture</li>
+                <li><span className="inline-block w-4 h-3 bg-blue-500 mr-2 align-middle"/> Tutorial</li>
+                <li><span className="inline-block w-4 h-3 bg-yellow-300 mr-2 align-middle"/> Lab</li>
+              </ul>
+              <div className="mt-3 text-sm">
+                <p><strong>Preserve placements:</strong> keeps cells already placed and fills only missing sessions.</p>
+              </div>
+            </div>
+          </aside>
+        </section>
+
+        {/* Timetable view */}
+        <section className="mt-6">
+          <h3 className="text-lg font-semibold text-red-700 mb-2">Your Timetable</h3>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-sm">
+              <thead>
+                <tr className="bg-gray-100">
+                  <th className="p-2">Day / Slot</th>
+                  {slots.map((s) => (
+                    <th key={s.id} className="p-2">Slot {s.id}<br/><small>{s.label}</small></th>
+                  ))}
+                  <th className="p-2">Sports<br/><small>16:00–17:00</small></th>
+                </tr>
+              </thead>
+              <tbody>
+                {days.map((d, di) => (
+                  <tr key={d} className={`${di === holidayIndex ? "bg-red-100" : ""}`}>
+                    <td className="p-2 font-semibold">{d}{di === holidayIndex ? " (Holiday)" : ""}</td>
+                    {slots.map((s) => (
+                      <td key={s.id} className="p-2 align-top min-w-[150px]">
+                        {di === holidayIndex ? <div className="text-xs font-bold text-red-600">Holiday</div> : renderCell(di, s.id)}
+                      </td>
+                    ))}
+                    <td className="p-2 align-top min-w-[150px]">{di === holidayIndex ? <div className="text-xs font-bold text-red-600">Holiday</div> : renderSportsCell(di)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
